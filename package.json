@@ -1,0 +1,18 @@
+{
+  "name": "safe-sql-mcp",
+  "version": "0.0.1",
+  "description": "MCP server for safe, read-only text-to-SQL over Postgres",
+  "type": "module",
+  "license": "MIT",
+  "author": "Ishan Jain",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}
