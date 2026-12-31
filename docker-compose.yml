@@ -1,0 +1,28 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+      POSTGRES_DB: demo
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./demo/seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U demo"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  safe-sql-mcp:
+    build: .
+    environment:
+      DATABASE_URL: postgres://demo:demo@db:5432/demo
+      ALLOWED_TABLES: orders,customers,products
+      MAX_ROWS: "100"
+      STATEMENT_TIMEOUT_MS: "5000"
+    depends_on:
+      db:
+        condition: service_healthy
+    stdin_open: true
