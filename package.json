@@ -1,6 +1,6 @@
 {
   "name": "safe-sql-mcp",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "MCP server for safe, read-only text-to-SQL over Postgres",
   "type": "module",
   "license": "MIT",
@@ -10,9 +10,36 @@
   },
   "scripts": {
     "build": "tsc",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts"
   },
   "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "tsx": "^4.23.18",
     "typescript": "^5.7.0"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "bin": {
+    "safe-sql-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "postgres",
+    "text-to-sql",
+    "llm",
+    "guardrails"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ishanjain-ijs/safe-sql-mcp.git"
   }
 }
