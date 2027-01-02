@@ -118,6 +118,112 @@ export function assertTablesAllowed(tables: string[], allowedTables: string[]): 
   }
 }
 
+// Words that are SQL syntax, not column references. Anything else that looks
+// like a bare identifier is treated as a column name by the check below.
+const SQL_KEYWORDS = new Set([
+  "select", "from", "where", "join", "left", "right", "inner", "outer", "full",
+  "cross", "on", "group", "by", "order", "having", "limit", "offset", "as",
+  "and", "or", "not", "null", "is", "in", "like", "ilike", "between",
+  "exists", "case", "when", "then", "else", "end", "distinct", "all", "any",
+  "some", "union", "intersect", "except", "asc", "desc", "nulls", "first",
+  "last", "with", "recursive", "over", "partition", "window", "filter",
+  "true", "false", "cast", "interval", "date", "timestamp", "time", "at",
+  "zone", "current_date", "current_timestamp", "now", "count", "sum", "avg",
+  "min", "max", "coalesce", "nullif", "round", "lower", "upper", "length",
+  "trim", "substring", "extract", "year", "month", "day", "hour", "minute",
+  "second", "epoch", "dow", "week", "quarter", "rows", "range", "preceding",
+  "following", "unbounded", "current", "row", "ties", "only", "fetch",
+  "percent", "lateral", "using", "natural", "pivot", "numeric", "text",
+  "int", "integer", "bigint", "smallint", "boolean", "json", "jsonb", "uuid",
+  "float", "double", "precision", "varchar", "char", "decimal", "real",
+]);
+
+/**
+ * Column-level allowlist, e.g. { orders: ["id", "total"] }.
+ *
+ * Conservative by design, matching the rest of this validator:
+ * - SELECT * (or table.*) is rejected for any queried table that has a
+ *   column allowlist, because a star cannot be checked column by column.
+ *   COUNT(*) stays allowed.
+ * - Qualified references (table.column, alias.column) must be allowlisted
+ *   for that table.
+ * - Bare column names are checked when every queried table has an
+ *   allowlist. If some queried table has none, a bare name could belong to
+ *   it, so only the qualified and star checks apply.
+ * Aliases defined with AS, function names, table names and CTE names are
+ * not treated as columns.
+ */
+export function assertColumnsAllowed(
+  sql: string,
+  tables: string[],
+  allowedColumns: Record<string, string[]>,
+): void {
+  const restricted = tables.filter((t) => allowedColumns[t]?.length);
+  if (restricted.length === 0) return;
+
+  const analysis = stripLiteralsAndComments(sql);
+  const lower = analysis.toLowerCase();
+
+  // Star select items: "SELECT *", "SELECT t.*", ", * FROM" and friends.
+  // Multiplication (price * qty) does not match this shape.
+  if (/(?:\bselect\s+(?:distinct\s+)?|,\s*)(?:[a-z_][\w]*\s*\.\s*)?\*(?=\s*(?:,|\bfrom\b|$))/.test(lower)) {
+    throw new SqlValidationError(
+      `SELECT * is not allowed when a column allowlist is set (${restricted.join(", ")}). ` +
+        "Name the columns explicitly.",
+    );
+  }
+
+  // Map table aliases to real tables: FROM orders o, JOIN customers AS c.
+  const aliasToTable = new Map<string, string>();
+  for (const table of tables) aliasToTable.set(table, table);
+  const fromJoin =
+    /\b(?:from|join)\s+(?:[a-z_][\w]*\s*\.\s*)?([a-z_][\w]*)(?:\s+(?:as\s+)?([a-z_][\w]*))?/g;
+  let fm: RegExpExecArray | null;
+  while ((fm = fromJoin.exec(lower)) !== null) {
+    const [, table, alias] = fm;
+    if (alias && !SQL_KEYWORDS.has(alias)) aliasToTable.set(alias, table);
+  }
+
+  // Names that are not columns: AS aliases and CTE names.
+  const definedNames = new Set<string>();
+  for (const m of lower.matchAll(/\bas\s+([a-z_][\w]*)/g)) definedNames.add(m[1]);
+  for (const m of lower.matchAll(/(?:\bwith|,)\s+([a-z_][\w]*)\s+as\s*\(/g)) definedNames.add(m[1]);
+
+  const everyTableRestricted = restricted.length === tables.length;
+  const bareAllowed = new Set(restricted.flatMap((t) => allowedColumns[t]));
+
+  const identRe = /([a-z_][\w]*)(?:\s*\.\s*([a-z_][\w]*))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = identRe.exec(lower)) !== null) {
+    const [whole, first, second] = m;
+    const after = lower.slice(m.index + whole.length);
+    if (second) {
+      // Qualified reference. The qualifier may be a table, an alias, or a
+      // schema name (public.orders), which is not a column reference.
+      const table = aliasToTable.get(first);
+      if (!table) continue;
+      const allowed = allowedColumns[table];
+      if (allowed?.length && !allowed.includes(second)) {
+        throw new SqlValidationError(
+          `Column "${table}.${second}" is not in the column allowlist. ` +
+            `Allowed for ${table}: ${allowed.join(", ")}.`,
+        );
+      }
+      continue;
+    }
+    if (SQL_KEYWORDS.has(first) || definedNames.has(first) || aliasToTable.has(first)) continue;
+    if (/^\s*\(/.test(after)) continue; // function name, its arguments still get checked
+    const before = lower.slice(Math.max(0, m.index - 3), m.index);
+    if (before.endsWith("::")) continue; // cast type, e.g. total::numeric
+    if (everyTableRestricted && !bareAllowed.has(first)) {
+      throw new SqlValidationError(
+        `Column "${first}" is not in the column allowlist for ${restricted.join(", ")}. ` +
+          `Allowed: ${[...bareAllowed].join(", ")}.`,
+      );
+    }
+  }
+}
+
 /**
  * Wrap a validated SELECT so the row cap is enforced by Postgres itself,
  * even if the model wrote its own LIMIT (or none).
