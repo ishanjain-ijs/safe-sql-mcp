@@ -42,23 +42,31 @@ export async function describeTable(config: Config, table: string): Promise<Colu
      ORDER BY ordinal_position`,
     [config.schema, table],
   );
-  return rows;
+  // A column allowlist hides the other columns from the agent entirely,
+  // so it cannot even learn that a sensitive column exists.
+  const allowed = config.allowedColumns[table.toLowerCase()];
+  if (!allowed?.length) return rows;
+  const allowedSet = new Set(allowed);
+  return rows.filter((r) => allowedSet.has(r.column_name.toLowerCase()));
 }
 
 /**
  * Run a validated query inside a read-only transaction with a statement
  * timeout. The read-only transaction is the last line of defence: even if
  * validation missed something, Postgres itself refuses writes.
+ * Values the agent controls go through bound parameters, never string
+ * interpolation.
  */
 export async function runReadOnlyQuery(
   config: Config,
   sql: string,
+  params: unknown[] = [],
 ): Promise<Record<string, unknown>[]> {
   const client = await getPool(config).connect();
   try {
     await client.query("BEGIN TRANSACTION READ ONLY");
     await client.query(`SET LOCAL statement_timeout = ${config.statementTimeoutMs}`);
-    const result = await client.query(sql);
+    const result = await client.query(sql, params as never[]);
     await client.query("COMMIT");
     return result.rows as Record<string, unknown>[];
   } catch (err) {
